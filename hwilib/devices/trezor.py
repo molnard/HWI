@@ -51,6 +51,7 @@ from .trezorlib import (
     device,
 )
 from .trezorlib import messages
+from . import trezor_safe7
 from .._base58 import (
     get_xpub_fingerprint,
     to_address,
@@ -870,11 +871,14 @@ class TrezorClient(HardwareWalletClient):
 
 def enumerate(password: Optional[str] = None, expert: bool = False, chain: Chain = Chain.MAIN, allow_emulators: bool = False) -> List[Dict[str, Any]]:
     results = []
+    safe7_results, safe7_paths = trezor_safe7.enumerate()
     devs = hid.HidTransport.enumerate()
     devs.extend(webusb.WebUsbTransport.enumerate())
     if allow_emulators:
         devs.extend(udp.UdpTransport.enumerate())
     for dev in devs:
+        if dev.get_path() in safe7_paths:
+            continue
         d_data: Dict[str, Any] = {}
 
         d_data['type'] = 'trezor'
@@ -915,36 +919,46 @@ def enumerate(password: Optional[str] = None, expert: bool = False, chain: Chain
             client.close()
 
         results.append(d_data)
-    return results
+    return results + safe7_results
 
 
 def get_device_version(
     path: Optional[str] = None,
     code_entry_callback: Optional[Callable[[], str]] = None,
+    warning_callback: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
-    """Get Trezor firmware information using the THP-capable trezorlib."""
-    try:
-        from trezorlib.client import get_default_client  # type: ignore[import-not-found]
-    except ImportError as e:
-        raise DeviceConnectionError(
-            "Trezor Safe 7 version support requires trezorlib 0.20.2 or newer. "
-            "Install it with 'pip install trezor>=0.20.2'."
-        ) from e
+    return trezor_safe7.get_device_version(
+        path, code_entry_callback, warning_callback
+    )
 
-    client = get_default_client("HWI", path, code_entry_callback=code_entry_callback)
-    with client:
-        features = client.features
 
-    result: Dict[str, Any] = {
-        'type': 'trezor',
-        'model': features.model,
-        'internal_model': features.internal_model,
-        'firmware_version': '.'.join(str(part) for part in (
-            features.major_version,
-            features.minor_version,
-            features.patch_version,
-        )),
-    }
-    if features.build_version is not None:
-        result['firmware_build'] = features.build_version
-    return result
+def pair_device(
+    path: Optional[str],
+    code_entry_callback: Callable[[], str],
+    warning_callback: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    return trezor_safe7.pair_device(
+        path, code_entry_callback, warning_callback
+    )
+
+
+def forget_pairing(path: Optional[str]) -> Dict[str, Any]:
+    return trezor_safe7.forget_pairing(path)
+
+
+def get_client(
+    device_type: str,
+    path: str,
+    password: Optional[str] = None,
+    expert: bool = False,
+    chain: Chain = Chain.MAIN,
+) -> HardwareWalletClient:
+    """Route Safe 7 to official trezorlib and older models to the vendored stack."""
+    if (
+        device_type == "trezor_safe7"
+        or trezor_safe7.is_safe7_path(path)
+    ):
+        return trezor_safe7.TrezorSafe7Client(
+            path, password, expert, chain
+        )
+    return TrezorClient(path, password, expert, chain)

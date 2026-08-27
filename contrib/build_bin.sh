@@ -39,6 +39,9 @@ fi
 unset PYTHONHASHSEED
 
 # Make the final compressed package
+cp LICENSE dist/LICENSE-HWI
+cp LICENSES/trezorlib-COPYING dist/LICENSE-trezorlib
+cp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md
 pushd dist
 VERSION=`poetry run hwi --version | cut -d " " -f 2`
 OS=`uname | tr '[:upper:]' '[:lower:]'`
@@ -49,15 +52,16 @@ fi
 target_tarfile="hwi-${VERSION}-${OS}-${ARCH}.tar.gz"
 
 if [[ $gui_support == "--with-gui" && $ARCH == "x86_64" ]]; then
-    tar -czf $target_tarfile hwi hwi-qt
+    tar -czf $target_tarfile hwi hwi-qt LICENSE-HWI LICENSE-trezorlib THIRD_PARTY_NOTICES.md
 else
-    tar -czf $target_tarfile hwi
+    tar -czf $target_tarfile hwi LICENSE-HWI LICENSE-trezorlib THIRD_PARTY_NOTICES.md
 fi
 
 # Copy the binaries to subdir for shasum
 target_dir="$target_tarfile.dir"
 mkdir $target_dir
 mv hwi $target_dir
+mv LICENSE-HWI LICENSE-trezorlib THIRD_PARTY_NOTICES.md $target_dir
 
 if [[ $gui_support == "--with-gui" && $ARCH == "x86_64" ]]; then
     mv hwi-qt $target_dir

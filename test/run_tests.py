@@ -17,7 +17,8 @@ from test_digitalbitbox import digitalbitbox_test_suite
 from test_keepkey import keepkey_test_suite
 from test_jade import jade_test_suite
 from test_bitbox02 import bitbox02_test_suite
-from test_cli import TestDeviceVersion
+from test_cli import TestSafe7CLI
+from test_trezor_safe7 import TestSafe7Adapter, TestSafe7CredentialStorage
 from test_udevrules import TestUdevRulesInstaller
 
 parser = argparse.ArgumentParser(description='Setup the testing environment and run automated tests')
@@ -90,7 +91,9 @@ if not args.device_only:
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestPSBT))
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestBase58))
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestBIP32))
-    suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestDeviceVersion))
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestSafe7CLI))
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestSafe7Adapter))
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestSafe7CredentialStorage))
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestColdcardFirmware))
     if sys.platform.startswith("linux"):
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(TestUdevRulesInstaller))

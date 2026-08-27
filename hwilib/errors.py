@@ -33,6 +33,7 @@ NEED_TO_BE_ROOT = -16 #: User needs to be root to perform action
 HELP_TEXT = -17 #: Help text was requested by the user
 DEVICE_NOT_INITIALIZED = -18 #: Device is not initialized
 INVALID_POLICY = -19 #: Supplied descriptor cannot become a valid BIP 388 wallet policy
+DEVICE_NOT_PAIRED = -20 #: Device must be paired with this host
 
 # Exceptions
 class HWWError(Exception):
@@ -111,6 +112,16 @@ class DeviceNotReadyError(HWWError):
         :param msg: The error message
         """
         HWWError.__init__(self, msg, DEVICE_NOT_READY)
+
+class DeviceNotPairedError(HWWError):
+    """
+    :class:`HWWError` for :data:`DEVICE_NOT_PAIRED`
+    """
+    def __init__(self, msg: str):
+        """
+        :param msg: The error message
+        """
+        HWWError.__init__(self, msg, DEVICE_NOT_PAIRED)
 
 class DeviceAlreadyUnlockedError(HWWError):
     """
