@@ -6,6 +6,7 @@ from .commands import (
     enumerate,
     find_device,
     get_client,
+    get_device_version,
     getmasterxpub,
     getxpub,
     getkeypool,
@@ -82,6 +83,21 @@ def getkeypool_handler(args: argparse.Namespace, client: HardwareWalletClient) -
 
 def getdescriptors_handler(args: argparse.Namespace, client: HardwareWalletClient) -> Dict[str, List[str]]:
     return getdescriptors(client, account=args.account)
+
+
+def getversion_handler(args: argparse.Namespace) -> Dict[str, Any]:
+    if not args.interactive:
+        raise UnavailableActionError("getversion requires interactive mode")
+
+    def enter_pairing_code() -> str:
+        print("Confirm pairing on your Trezor device.", file=sys.stderr)
+        return input("Enter code from Trezor: ")
+
+    return get_device_version(
+        args.device_type,
+        device_path=args.device_path,
+        code_entry_callback=enter_pairing_code,
+    )
 
 def restore_device_handler(args: argparse.Namespace, client: HardwareWalletClient) -> Dict[str, bool]:
     if args.interactive:
@@ -165,6 +181,9 @@ def get_parser() -> HWIArgumentParser:
 
     enumerate_parser = subparsers.add_parser('enumerate', help='List all available devices')
     enumerate_parser.set_defaults(func=enumerate_handler)
+
+    getversion_parser = subparsers.add_parser('getversion', help='Get device firmware version information. Requires interactive mode')
+    getversion_parser.set_defaults(func=getversion_handler)
 
     getmasterxpub_parser = subparsers.add_parser('getmasterxpub', help='Get the extended public key for BIP 44 standard derivation paths. Convenience function to get xpubs given the address type, account, and chain type.')
     getmasterxpub_parser.add_argument("--addr-type", help="Get the master xpub used to derive addresses for this address type", type=AddressType.argparse, choices=list(AddressType), default=AddressType.WIT) # type: ignore
@@ -298,6 +317,15 @@ def process_commands(cli_args: List[str]) -> Any:
     # List all available hardware wallet devices
     if command == 'enumerate':
         return args.func(args)
+
+    # The version POC bypasses legacy HWI client construction so that THP-only
+    # devices such as the Trezor Safe 7 can be queried.
+    if command == 'getversion':
+        if not device_type:
+            return {'error': 'You must specify a device type for getversion', 'code': NO_DEVICE_TYPE}
+        with handle_errors(result=result, code=DEVICE_CONN_ERROR, debug=args.debug):
+            result = args.func(args)
+        return result
 
     # Install the devices udev rules for Linux
     if command == 'installudevrules':

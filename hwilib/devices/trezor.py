@@ -916,3 +916,35 @@ def enumerate(password: Optional[str] = None, expert: bool = False, chain: Chain
 
         results.append(d_data)
     return results
+
+
+def get_device_version(
+    path: Optional[str] = None,
+    code_entry_callback: Optional[Callable[[], str]] = None,
+) -> Dict[str, Any]:
+    """Get Trezor firmware information using the THP-capable trezorlib."""
+    try:
+        from trezorlib.client import get_default_client  # type: ignore[import-not-found]
+    except ImportError as e:
+        raise DeviceConnectionError(
+            "Trezor Safe 7 version support requires trezorlib 0.20.2 or newer. "
+            "Install it with 'pip install trezor>=0.20.2'."
+        ) from e
+
+    client = get_default_client("HWI", path, code_entry_callback=code_entry_callback)
+    with client:
+        features = client.features
+
+    result: Dict[str, Any] = {
+        'type': 'trezor',
+        'model': features.model,
+        'internal_model': features.internal_model,
+        'firmware_version': '.'.join(str(part) for part in (
+            features.major_version,
+            features.minor_version,
+            features.patch_version,
+        )),
+    }
+    if features.build_version is not None:
+        result['firmware_build'] = features.build_version
+    return result

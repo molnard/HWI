@@ -60,6 +60,7 @@ from .psbt import PSBT
 from itertools import count
 from typing import (
     Any,
+    Callable,
     Dict,
     List,
     Optional,
@@ -121,6 +122,28 @@ def enumerate(password: Optional[str] = None, expert: bool = False, chain: Chain
             logging.warning(f"{e}, required for {module}. Ignore if you do not want this device.")
             pass
     return result
+
+
+def get_device_version(
+    device_type: str,
+    device_path: Optional[str] = None,
+    code_entry_callback: Optional[Callable[[], str]] = None,
+) -> Dict[str, Any]:
+    """Return version information for a device without constructing its HWI client.
+
+    This is currently a proof-of-concept entry point for THP-only Trezor devices.
+    Those devices cannot be constructed with HWI's vendored legacy Trezor client.
+    """
+    module = device_type.split('_')[0].lower()
+    try:
+        imported_dev = importlib.import_module('.devices.' + module, __package__)
+    except ImportError:
+        raise UnknownDeviceError('Unknown device type specified')
+
+    version_getter = getattr(imported_dev, 'get_device_version', None)
+    if version_getter is None:
+        raise UnavailableActionError(f"getversion is not available for {device_type}")
+    return version_getter(device_path, code_entry_callback)
 
 # Fingerprint or device type required
 def find_device(
