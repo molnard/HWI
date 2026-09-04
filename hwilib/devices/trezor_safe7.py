@@ -14,6 +14,7 @@ from trezorlib.exceptions import (
     TrezorException,
 )
 from trezorlib.models import T3W1
+from trezorlib.thp.credentials import Credential
 from trezorlib.thp.pairing import default_pairing_flow
 from trezorlib.transport import Transport
 from trezorlib.transport.bridge import BridgeTransport
@@ -25,6 +26,7 @@ from ..errors import (
     DeviceConnectionError,
     DeviceNotPairedError,
     DeviceNotReadyError,
+    HWWError,
     UnavailableActionError,
 )
 from ..hwwclient import HardwareWalletClient
@@ -43,6 +45,7 @@ EPHEMERAL_WARNING = (
     "No secure persistent credential store is available. This Trezor pairing "
     "will last only for the current command."
 )
+LOCKED_MESSAGE = "Trezor Safe 7 is locked. Unlock it on the device and try again."
 
 
 def _warning_callback(message: str) -> None:
@@ -90,13 +93,12 @@ def _transport_for_path(path: Optional[str]) -> Transport:
     for transport in _usb_transports():
         try:
             client = _make_client(transport, MemoryCredentialStore())
-            try:
-                if _is_safe7(client):
-                    return transport
-            finally:
-                _close_official_client(client)
+            if _is_safe7(client):
+                return transport
         except Exception:
             continue
+        finally:
+            _close_transport(transport)
     raise DeviceConnectionError("No USB-connected Trezor Safe 7 found")
 
 
@@ -108,8 +110,12 @@ def _make_client(
 
 
 def _close_official_client(client: OfficialClient[Any]) -> None:
+    _close_transport(client.transport)
+
+
+def _close_transport(transport: Transport) -> None:
     try:
-        client.transport.close()
+        transport.close()
     except Exception as error:
         logging.debug("Failed to close Safe 7 transport: %s", error)
 
@@ -120,7 +126,7 @@ def _is_safe7(client: OfficialClient[Any]) -> bool:
 
 def _load_store(
     warning_callback: Optional[Callable[[str], None]],
-) -> Tuple[CredentialStore, List[Any]]:
+) -> Tuple[CredentialStore, List[Credential]]:
     store = get_credential_store(warning_callback)
     try:
         return store, list(store.list())
@@ -149,13 +155,16 @@ def _open_safe7(
     try:
         client = get_official_client(app, transport)
     except DeviceLockedError as error:
-        raise DeviceNotReadyError(
-            "Trezor Safe 7 is locked. Unlock it on the device and try again."
-        ) from error
+        _close_transport(transport)
+        raise DeviceNotReadyError(LOCKED_MESSAGE) from error
     except Exception as error:
+        _close_transport(transport)
         raise DeviceConnectionError(
             f"Could not open Trezor Safe 7: {error}"
         ) from error
+    except BaseException:
+        _close_transport(transport)
+        raise
 
     if not _is_safe7(client):
         _close_official_client(client)
@@ -181,7 +190,7 @@ def _discard_rejected_credential(
 
 def _save_credential(
     store: CredentialStore,
-    credential: Any,
+    credential: Credential,
     warning_callback: Optional[Callable[[str], None]],
 ) -> CredentialStore:
     try:
@@ -219,6 +228,10 @@ def _pair_if_needed(
     code_entry_callback: Optional[Callable[[], str]],
     warning_callback: Optional[Callable[[str], None]],
 ) -> CredentialStore:
+    # THP construction returns a disconnected client when the device is locked.
+    # Its UNPAIRED state says nothing about whether a saved credential is valid.
+    if not client.is_connected() and code_entry_callback is None:
+        raise DeviceNotReadyError(LOCKED_MESSAGE)
     if client.pairing.is_paired():
         client.pairing.finish()
         return store
@@ -236,7 +249,7 @@ def _pair_if_needed(
             code_entry_callback=code_entry_callback,
             request_credential=True,
         )
-    except Cancelled as error:
+    except (Cancelled, EOFError, KeyboardInterrupt) as error:
         raise ActionCanceledError("Trezor Safe 7 pairing canceled") from error
     except TrezorException as error:
         raise DeviceConnectionError(f"Trezor Safe 7 pairing failed: {error}") from error
@@ -251,9 +264,7 @@ def _feature_data(client: OfficialClient[Any]) -> Dict[str, Any]:
     try:
         features = client.features
     except DeviceLockedError as error:
-        raise DeviceNotReadyError(
-            "Trezor Safe 7 is locked. Unlock it on the device and try again."
-        ) from error
+        raise DeviceNotReadyError(LOCKED_MESSAGE) from error
     except NotPairedError as error:
         raise DeviceNotPairedError("Trezor Safe 7 is not paired with HWI") from error
 
@@ -276,11 +287,26 @@ def enumerate() -> Tuple[List[Dict[str, Any]], Set[str]]:
     """Silently enumerate Safe 7 devices and return their claimed USB paths."""
     results: List[Dict[str, Any]] = []
     safe7_paths: Set[str] = set()
-    store, credentials = _load_store(None)
+    transports = list(_usb_transports())
+    if not transports:
+        return results, safe7_paths
 
-    for transport in _usb_transports():
+    credentials: List[Credential] = []
+    store_error: Optional[DeviceNotReadyError] = None
+    try:
+        store = get_credential_store()
+        credentials = list(store.list(allow_prompt=False))
+    except Exception:
+        logging.debug("Could not silently read THP credentials", exc_info=True)
+        store_error = DeviceNotReadyError(
+            "Pairing status is unavailable because the credential store could not "
+            "be read silently. Run getversion to access it."
+        )
+
+    for transport in transports:
         path = transport.get_path()
         client: Optional[OfficialClient[Any]] = None
+        data: Optional[Dict[str, Any]] = None
         try:
             app = AppManifest(app_name=APP_NAME, credentials=credentials)
             client = get_official_client(app, transport)
@@ -288,38 +314,40 @@ def enumerate() -> Tuple[List[Dict[str, Any]], Set[str]]:
                 continue
 
             safe7_paths.add(path)
-            paired = client.pairing.is_paired()
-            data: Dict[str, Any] = {
+            data = {
                 "type": "trezor",
                 "model": MODEL_NAME,
                 "path": path,
                 "internal_model": INTERNAL_MODEL,
-                "needs_pairing": not paired,
             }
+            if not client.is_connected():
+                raise DeviceNotReadyError(LOCKED_MESSAGE)
+            if store_error is not None:
+                raise store_error
+
+            paired = client.pairing.is_paired()
+            data["needs_pairing"] = not paired
             if paired:
                 client.pairing.finish()
-                try:
-                    data.update(_feature_data(client))
-                    data["path"] = path
-                    data["needs_pairing"] = False
-                except DeviceNotReadyError as error:
-                    data["error"] = str(error)
-                    data["code"] = error.get_code()
-            else:
-                _discard_rejected_credential(client, store)
-            results.append(data)
+                data.update(_feature_data(client))
+                data["path"] = path
         except Exception as error:
             logging.debug("Could not inspect Trezor transport %s: %s", path, error)
+            if data is not None:
+                hwi_error = error if isinstance(error, HWWError) else DeviceConnectionError(str(error))
+                data["error"] = str(hwi_error)
+                data["code"] = hwi_error.get_code()
         finally:
-            if client is not None:
-                _close_official_client(client)
+            _close_transport(transport)
+        if data is not None:
+            results.append(data)
     return results, safe7_paths
 
 
 def is_safe7_path(path: str) -> bool:
     if not path.startswith(SUPPORTED_PATH_PREFIXES):
         return False
-    client: Optional[OfficialClient[Any]] = None
+    transport: Optional[Transport] = None
     try:
         transport = _transport_for_path(path)
         client = _make_client(transport, MemoryCredentialStore())
@@ -327,8 +355,8 @@ def is_safe7_path(path: str) -> bool:
     except Exception:
         return False
     finally:
-        if client is not None:
-            _close_official_client(client)
+        if transport is not None:
+            _close_transport(transport)
 
 
 def get_device_version(
@@ -371,6 +399,8 @@ def pair_device(
 def forget_pairing(path: Optional[str]) -> Dict[str, Any]:
     client, store = _open_safe7(path)
     try:
+        if not client.is_connected():
+            raise DeviceNotReadyError(LOCKED_MESSAGE)
         channel = getattr(client, "channel", None)
         public_keys = getattr(channel, "trezor_public_keys", None)
         if public_keys is None:

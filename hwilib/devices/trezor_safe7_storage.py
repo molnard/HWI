@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import stat
 import sys
@@ -44,7 +45,7 @@ class CredentialStore(Protocol):
     backend_name: str
     persistent: bool
 
-    def list(self) -> Collection[Credential]:
+    def list(self, *, allow_prompt: bool = True) -> Collection[Credential]:
         pass
 
     def save(self, credential: Credential) -> None:
@@ -88,11 +89,16 @@ def _deserialize_credentials(value: object) -> List[StaticCredential]:
     for item in value:
         if not isinstance(item, dict):
             raise ValueError("Invalid THP credential record")
-        result.append(StaticCredential(
+        credential = StaticCredential(
             trezor_pubkey=_b64decode(item.get("trezor_pubkey")),
             host_privkey=_b64decode(item.get("host_privkey")),
             credential=_b64decode(item.get("credential")),
-        ))
+        )
+        if len(credential.trezor_pubkey) != 32 or len(credential.host_privkey) != 32:
+            raise ValueError("Invalid THP credential key length")
+        if not credential.credential:
+            raise ValueError("Empty THP pairing credential")
+        result.append(credential)
     return result
 
 
@@ -117,7 +123,7 @@ class MemoryCredentialStore:
     def __init__(self) -> None:
         self._credentials: List[Credential] = []
 
-    def list(self) -> Collection[Credential]:
+    def list(self, *, allow_prompt: bool = True) -> Collection[Credential]:
         return list(reversed(self._credentials))
 
     def save(self, credential: Credential) -> None:
@@ -165,7 +171,11 @@ class NativeKeyringCredentialStore:
         })
         self._backend.set_password(KEYRING_SERVICE, KEYRING_USERNAME, payload)
 
-    def list(self) -> Collection[Credential]:
+    def list(self, *, allow_prompt: bool = True) -> Collection[Credential]:
+        # CredRead does not display UI. Other keyring backends may unlock a
+        # collection or ask for access even on reads, with no portable opt-out.
+        if not allow_prompt and type(self._backend).__module__ != "keyring.backends.Windows":
+            raise OSError("The native keyring cannot be read without possibly prompting")
         with self._lock:
             return list(reversed(self._load()))
 
@@ -306,8 +316,8 @@ class FileCredentialStore:
         )
         temporary_path = Path(temporary_name)
         try:
-            os.chmod(temporary_path, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf8") as credential_file:
+                self._validate_file(temporary_path, 0o600)
                 json.dump(data, credential_file, indent=2)
                 credential_file.write("\n")
                 credential_file.flush()
@@ -321,7 +331,7 @@ class FileCredentialStore:
                 pass
             raise
 
-    def list(self) -> Collection[Credential]:
+    def list(self, *, allow_prompt: bool = True) -> Collection[Credential]:
         if not self.path.exists():
             return []
         with self._locked():
@@ -342,6 +352,8 @@ class FileCredentialStore:
             if not data.get("warning_acknowledged"):
                 if self.warning_callback is not None:
                     self.warning_callback(FILE_WARNING)
+                else:
+                    logging.warning(FILE_WARNING)
                 data["warning_acknowledged"] = True
             self._save_unlocked(data)
 
@@ -383,13 +395,15 @@ def _native_keyring_backend() -> Optional[Any]:
     """Return a recognized OS-backed keyring, rejecting plaintext backends."""
     try:
         from keyring.backend import get_all_keyring
-    except ImportError:
+        backends = get_all_keyring()
+    except Exception:
+        logging.debug("Could not discover native keyrings", exc_info=True)
         return None
 
     candidates = []
-    for backend in get_all_keyring():
+    for backend in backends:
         module_name = type(backend).__module__
-        if not module_name.startswith(_SECURE_KEYRING_MODULES):
+        if module_name not in _SECURE_KEYRING_MODULES:
             continue
         try:
             priority = float(backend.priority)

@@ -20,7 +20,12 @@ retrieval. BLE and wallet operations are not yet supported, so Safe 7 is not
 included in the full support matrix below.
 
 An unpaired Safe 7 is reported by ``enumerate`` with
-``"needs_pairing": true``. Pair it explicitly with::
+``"needs_pairing": true``. If the device is locked or its credential store
+cannot be read without potentially prompting, enumeration includes an error
+and omits ``needs_pairing`` because the pairing state is unknown. Windows
+Credential Manager and the private Unix file allow silent reads; other native
+keyrings are accessed by explicit commands such as ``getversion``.
+Enumeration does not delete credentials. Pair a device explicitly with::
 
   hwi -t trezor -d <path> -i pair
 
