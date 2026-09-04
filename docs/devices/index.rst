@@ -10,6 +10,40 @@ The table below lists what devices and features are supported for each device.
 * ``✗`` - supported by the firmware and not implemented in HWI
 * ``―`` - not supported by the firmware
 
+Trezor Safe 7 foundation support
+--------------------------------
+
+Trezor Safe 7 uses Trezor Host Protocol (THP) and is handled through the
+official ``trezorlib`` package. The initial implementation supports USB via
+WebUSB or Trezor Bridge, silent discovery, host pairing, and firmware version
+retrieval. BLE and wallet operations are not yet supported, so Safe 7 is not
+included in the full support matrix below.
+
+An unpaired Safe 7 is reported by ``enumerate`` with
+``"needs_pairing": true``. If the device is locked or its credential store
+cannot be read without potentially prompting, enumeration includes an error
+and omits ``needs_pairing`` because the pairing state is unknown. Windows
+Credential Manager and the private Unix file allow silent reads; other native
+keyrings are accessed by explicit commands such as ``getversion``.
+Enumeration does not delete credentials. Pair a device explicitly with::
+
+  hwi -t trezor -d <path> -i pair
+
+Alternatively, ``-i getversion`` pairs automatically before retrieving the
+version. Once a pairing credential has been persisted, ``getversion`` no
+longer needs ``-i``. Remove the credential with::
+
+  hwi -t trezor -d <path> forgetpairing
+
+Pairing credentials are stored in a native OS keyring when one is available.
+On headless Unix, HWI can instead use a private file with enforced ``0700``
+directory and ``0600`` file permissions, after showing a one-time warning. If
+neither backend is available, the pairing is kept only for the current
+command.
+
+Full support matrix
+-------------------
+
 +------------------------------------+---------------+---------------+--------------+--------------------------------+----------+----------+---------+----------+------------------+
 | Feature \\ Device                  | Ledger Nano X | Ledger Nano S | Trezor One   | Trezor Model T, Safe 3, Safe 5 | BitBox01 | BitBox02 | KeepKey | Coldcard | Blockstream Jade |
 +====================================+===============+===============+==============+================================+==========+==========+=========+==========+==================+

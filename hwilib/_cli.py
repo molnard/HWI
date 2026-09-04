@@ -5,7 +5,9 @@ from .commands import (
     displayaddress,
     enumerate,
     find_device,
+    forget_device_pairing,
     get_client,
+    get_device_version,
     getmasterxpub,
     getxpub,
     getkeypool,
@@ -20,6 +22,7 @@ from .commands import (
     signtx,
     wipe_device,
     install_udev_rules,
+    pair_device,
 )
 from .common import (
     AddressType,
@@ -82,6 +85,44 @@ def getkeypool_handler(args: argparse.Namespace, client: HardwareWalletClient) -
 
 def getdescriptors_handler(args: argparse.Namespace, client: HardwareWalletClient) -> Dict[str, List[str]]:
     return getdescriptors(client, account=args.account)
+
+
+def _enter_trezor_pairing_code() -> str:
+    print("Confirm pairing on your Trezor device.", file=sys.stderr)
+    print("Enter code from Trezor: ", file=sys.stderr, end="", flush=True)
+    return input()
+
+
+def _pairing_warning(message: str) -> None:
+    print(f"Warning: {message}", file=sys.stderr)
+
+
+def getversion_handler(args: argparse.Namespace) -> Dict[str, Any]:
+    code_entry_callback = (
+        _enter_trezor_pairing_code if args.interactive else None
+    )
+
+    return get_device_version(
+        args.device_type,
+        device_path=args.device_path,
+        code_entry_callback=code_entry_callback,
+        warning_callback=_pairing_warning,
+    )
+
+
+def pair_device_handler(args: argparse.Namespace) -> Dict[str, Any]:
+    if not args.interactive:
+        raise UnavailableActionError("pair requires interactive mode")
+    return pair_device(
+        args.device_type,
+        args.device_path,
+        _enter_trezor_pairing_code,
+        _pairing_warning,
+    )
+
+
+def forget_pairing_handler(args: argparse.Namespace) -> Dict[str, Any]:
+    return forget_device_pairing(args.device_type, args.device_path)
 
 def restore_device_handler(args: argparse.Namespace, client: HardwareWalletClient) -> Dict[str, bool]:
     if args.interactive:
@@ -165,6 +206,15 @@ def get_parser() -> HWIArgumentParser:
 
     enumerate_parser = subparsers.add_parser('enumerate', help='List all available devices')
     enumerate_parser.set_defaults(func=enumerate_handler)
+
+    getversion_parser = subparsers.add_parser('getversion', help='Get device firmware version information. Use -i to pair if needed')
+    getversion_parser.set_defaults(func=getversion_handler)
+
+    pair_parser = subparsers.add_parser('pair', help='Pair a device with HWI. Requires interactive mode')
+    pair_parser.set_defaults(func=pair_device_handler)
+
+    forget_pairing_parser = subparsers.add_parser('forgetpairing', help='Forget a device pairing credential')
+    forget_pairing_parser.set_defaults(func=forget_pairing_handler)
 
     getmasterxpub_parser = subparsers.add_parser('getmasterxpub', help='Get the extended public key for BIP 44 standard derivation paths. Convenience function to get xpubs given the address type, account, and chain type.')
     getmasterxpub_parser.add_argument("--addr-type", help="Get the master xpub used to derive addresses for this address type", type=AddressType.argparse, choices=list(AddressType), default=AddressType.WIT) # type: ignore
@@ -298,6 +348,18 @@ def process_commands(cli_args: List[str]) -> Any:
     # List all available hardware wallet devices
     if command == 'enumerate':
         return args.func(args)
+
+    # Pairing and version discovery happen before normal client construction so
+    # an unpaired THP device can be handled without invoking the legacy stack.
+    if command in ('getversion', 'pair', 'forgetpairing'):
+        if not device_type:
+            return {
+                'error': f'You must specify a device type for {command}',
+                'code': NO_DEVICE_TYPE,
+            }
+        with handle_errors(result=result, code=DEVICE_CONN_ERROR, debug=args.debug):
+            result = args.func(args)
+        return result
 
     # Install the devices udev rules for Linux
     if command == 'installudevrules':

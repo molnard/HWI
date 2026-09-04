@@ -60,9 +60,11 @@ from .psbt import PSBT
 from itertools import count
 from typing import (
     Any,
+    Callable,
     Dict,
     List,
     Optional,
+    cast,
     Union,
 )
 
@@ -84,6 +86,7 @@ def get_client(device_type: str, device_path: str, password: Optional[str] = Non
     :raises: UnknownDeviceError: if the device type is not known by HWI
     """
 
+    full_device_type = device_type
     device_type = device_type.split('_')[0]
     class_name = device_type.capitalize()
     module = device_type.lower()
@@ -91,8 +94,14 @@ def get_client(device_type: str, device_path: str, password: Optional[str] = Non
     client: Optional[HardwareWalletClient] = None
     try:
         imported_dev = importlib.import_module('.devices.' + module, __package__)
-        client_constructor = getattr(imported_dev, class_name + 'Client')
-        client = client_constructor(device_path, password, expert, chain)
+        client_factory = getattr(imported_dev, 'get_client', None)
+        if client_factory is not None:
+            client = client_factory(
+                full_device_type, device_path, password, expert, chain
+            )
+        else:
+            client_constructor = getattr(imported_dev, class_name + 'Client')
+            client = client_constructor(device_path, password, expert, chain)
     except ImportError:
         if client:
             client.close()
@@ -121,6 +130,68 @@ def enumerate(password: Optional[str] = None, expert: bool = False, chain: Chain
             logging.warning(f"{e}, required for {module}. Ignore if you do not want this device.")
             pass
     return result
+
+
+def get_device_version(
+    device_type: str,
+    device_path: Optional[str] = None,
+    code_entry_callback: Optional[Callable[[], str]] = None,
+    warning_callback: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Return firmware information for a device."""
+    module = device_type.split('_')[0].lower()
+    try:
+        imported_dev = importlib.import_module('.devices.' + module, __package__)
+    except ImportError:
+        raise UnknownDeviceError('Unknown device type specified')
+
+    version_getter = getattr(imported_dev, 'get_device_version', None)
+    if version_getter is None:
+        raise UnavailableActionError(f"getversion is not available for {device_type}")
+    return cast(Dict[str, Any], version_getter(
+        device_path, code_entry_callback, warning_callback
+    ))
+
+
+def pair_device(
+    device_type: str,
+    device_path: Optional[str],
+    code_entry_callback: Callable[[], str],
+    warning_callback: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Pair a device with HWI and persist its host credential when possible."""
+    module = device_type.split('_')[0].lower()
+    try:
+        imported_dev = importlib.import_module('.devices.' + module, __package__)
+    except ImportError:
+        raise UnknownDeviceError('Unknown device type specified')
+
+    pairer = getattr(imported_dev, 'pair_device', None)
+    if pairer is None:
+        raise UnavailableActionError(f"pair is not available for {device_type}")
+    return cast(
+        Dict[str, Any],
+        pairer(device_path, code_entry_callback, warning_callback),
+    )
+
+
+def forget_device_pairing(
+    device_type: str,
+    device_path: Optional[str],
+) -> Dict[str, Any]:
+    """Delete the persisted host pairing credential for a device."""
+    module = device_type.split('_')[0].lower()
+    try:
+        imported_dev = importlib.import_module('.devices.' + module, __package__)
+    except ImportError:
+        raise UnknownDeviceError('Unknown device type specified')
+
+    forgetter = getattr(imported_dev, 'forget_pairing', None)
+    if forgetter is None:
+        raise UnavailableActionError(
+            f"forgetpairing is not available for {device_type}"
+        )
+    return cast(Dict[str, Any], forgetter(device_path))
 
 # Fingerprint or device type required
 def find_device(

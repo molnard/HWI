@@ -85,15 +85,19 @@ $POETRY run pyinstaller hwi-qt.spec
 unset PYTHONHASHSEED
 
 # Make the final compressed package
+cp LICENSE dist/LICENSE-HWI
+cp LICENSES/trezorlib-COPYING dist/LICENSE-trezorlib
+cp THIRD_PARTY_NOTICES.md dist/THIRD_PARTY_NOTICES.md
 pushd dist
 VERSION=`$POETRY run hwi --version | cut -d " " -f 2 | dos2unix`
 target_zipfile="hwi-${VERSION}-windows-x86_64.zip"
-zip $target_zipfile hwi.exe hwi-qt.exe
+zip $target_zipfile hwi.exe hwi-qt.exe LICENSE-HWI LICENSE-trezorlib THIRD_PARTY_NOTICES.md
 
 # Copy the binaries to subdir for shasum
 target_dir="$target_zipfile.dir"
 mkdir $target_dir
 mv hwi.exe $target_dir
 mv hwi-qt.exe $target_dir
+mv LICENSE-HWI LICENSE-trezorlib THIRD_PARTY_NOTICES.md $target_dir
 
 popd
